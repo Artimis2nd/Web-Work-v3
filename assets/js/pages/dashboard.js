@@ -191,6 +191,99 @@
     }
   }
 
+  // ============================================================
+  // จำโฟลเดอร์เก็บไฟล์ Backup บน PC ถาวร (File System Access API + IndexedDB)
+  // ============================================================
+  const FS_DB_NAME = 'WAGE_BACKUP_FS_DB';
+  const FS_STORE_NAME = 'handles';
+  const FS_DIR_KEY = 'backup_pc_dir';
+
+  function supportsDirectoryPicker() {
+    return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
+  }
+
+  function openBackupDirDb() {
+    return new Promise((resolve) => {
+      if (typeof indexedDB === 'undefined') return resolve(null);
+      try {
+        const req = indexedDB.open(FS_DB_NAME, 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(FS_STORE_NAME)) {
+            db.createObjectStore(FS_STORE_NAME);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function getSavedBackupDirHandle() {
+    if (!supportsDirectoryPicker()) return null;
+    const db = await openBackupDirDb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(FS_STORE_NAME, 'readonly');
+        const req = tx.objectStore(FS_STORE_NAME).get(FS_DIR_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function saveBackupDirHandle(handle) {
+    const db = await openBackupDirDb();
+    if (!db) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(FS_STORE_NAME, 'readwrite');
+        tx.objectStore(FS_STORE_NAME).put(handle, FS_DIR_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  async function clearSavedBackupDirHandle() {
+    const db = await openBackupDirDb();
+    if (!db) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(FS_STORE_NAME, 'readwrite');
+        tx.objectStore(FS_STORE_NAME).delete(FS_DIR_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  async function ensureDirWritePermission(dirHandle) {
+    if (!dirHandle) return false;
+    try {
+      const opts = { mode: 'readwrite' };
+      if ((await dirHandle.queryPermission(opts)) === 'granted') return true;
+      if ((await dirHandle.requestPermission(opts)) === 'granted') return true;
+    } catch (_) {}
+    return false;
+  }
+
+  async function writeBlobToDirHandle(dirHandle, fileName, blob) {
+    const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(blob);
+    await writable.close();
+  }
+
   async function downloadBackupAsZip(pkgData, options = {}) {
     const { triggerDownload = true } = options || {};
     const safeBase = sanitizeFilePart(pkgData.fileName || 'Backup_Package', 60);
@@ -320,12 +413,14 @@
     throw new Error('กรุณาเลือกไฟล์นามสกุล .zip หรือ .json เท่านั้น');
   }
 
-  function openExportBackupModal(recentGroups = []) {
+  async function openExportBackupModal(recentGroups = []) {
     closeModal();
     const dates = recentGroups.map(g => String(g.date || '').slice(0, 10)).filter(Boolean).sort();
     const defaultStart = dates.length > 0 ? dates[0] : new Date().toISOString().slice(0, 10);
     const defaultEnd = dates.length > 0 ? dates[dates.length - 1] : new Date().toISOString().slice(0, 10);
     const cfg = Api.getConfig();
+    let savedDirHandle = await getSavedBackupDirHandle();
+    const canPickDir = supportsDirectoryPicker();
 
     const backdrop = document.createElement('div');
     backdrop.id = 'backup-modal-backdrop';
@@ -362,10 +457,15 @@
 
           <div class="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-xs">
             <div class="font-semibold text-slate-700">ปลายทางจัดเก็บไฟล์ .zip:</div>
-            <label class="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" id="export-opt-pc" checked>
-              <span>💻 ดาวน์โหลดไฟล์ .zip ลงเครื่อง PC</span>
-            </label>
+            <div class="space-y-1.5">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" id="export-opt-pc" checked>
+                <span>💻 บันทึกไฟล์ .zip ลงเครื่อง PC</span>
+              </label>
+              ${canPickDir ? `
+                <div id="export-pc-dir-row" class="pl-6 flex items-center flex-wrap gap-2 text-[11px]"></div>
+              ` : ''}
+            </div>
             <label class="flex items-start gap-2 ${cfg.isDriveConfigured ? 'cursor-pointer' : 'opacity-65'}">
               <input type="checkbox" id="export-opt-drive" class="mt-0.5" ${cfg.isDriveConfigured ? 'checked' : 'disabled'}>
               <div>
@@ -399,6 +499,50 @@
         if (typeof Utils.openDbSettingsModal === 'function') Utils.openDbSettingsModal();
       });
     }
+
+    function renderPcDirRow() {
+      const row = document.getElementById('export-pc-dir-row');
+      if (!row) return;
+      if (savedDirHandle) {
+        row.innerHTML = `
+          <span class="text-emerald-700 font-medium">📁 โฟลเดอร์ที่จำไว้: <strong>${Utils.escapeHtml(savedDirHandle.name)}</strong> (เซฟลงตรงนี้ทันที)</span>
+          <button type="button" id="export-pick-dir-btn" class="underline text-blue-700 hover:text-blue-900">เปลี่ยนโฟลเดอร์</button>
+          <button type="button" id="export-clear-dir-btn" class="underline text-slate-500 hover:text-red-600">ล้าง</button>
+        `;
+      } else {
+        row.innerHTML = `
+          <button type="button" id="export-pick-dir-btn" class="px-2 py-0.5 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-medium">
+            📁 เลือกโฟลเดอร์เก็บไฟล์บน PC (จำถาวร ไม่ต้องคลิกหลายชั้น)
+          </button>
+        `;
+      }
+      const pickBtn = document.getElementById('export-pick-dir-btn');
+      if (pickBtn) {
+        pickBtn.addEventListener('click', async () => {
+          try {
+            const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+            savedDirHandle = handle;
+            await saveBackupDirHandle(handle);
+            renderPcDirRow();
+            Utils.toast(`จำโฟลเดอร์ "${handle.name}" เรียบร้อย — ครั้งต่อไปจะเซฟลงโฟลเดอร์นี้ทันที`, 'success');
+          } catch (err) {
+            if (err && err.name !== 'AbortError') {
+              Utils.toast('ไม่สามารถเลือกโฟลเดอร์ได้: ' + err.message, 'error');
+            }
+          }
+        });
+      }
+      const clearBtn = document.getElementById('export-clear-dir-btn');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', async () => {
+          savedDirHandle = null;
+          await clearSavedBackupDirHandle();
+          renderPcDirRow();
+          Utils.toast('ยกเลิกการจำโฟลเดอร์แล้ว (กลับไปใช้การดาวน์โหลดปกติ)', 'info');
+        });
+      }
+    }
+    renderPcDirRow();
 
     const startInp = document.getElementById('export-start-date');
     const endInp = document.getElementById('export-end-date');
@@ -460,6 +604,13 @@
 
       const submitBtn = document.getElementById('export-zip-btn');
       try {
+        // ขอสิทธิ์เขียนลงโฟลเดอร์ที่จำไว้ทันทีในจังหวะที่ผู้ใช้กดปุ่ม (ก่อนเริ่ม await สร้างไฟล์)
+        let activeDirHandle = null;
+        if (optPc && savedDirHandle) {
+          const granted = await ensureDirWritePermission(savedDirHandle);
+          if (granted) activeDirHandle = savedDirHandle;
+        }
+
         const action = (async () => {
           const pkgData = await Api.buildBackupPackageData({
             startDate,
@@ -467,7 +618,21 @@
             customName,
             saveToHistory: true
           });
-          const { zipBlob, fileName } = await downloadBackupAsZip(pkgData, { triggerDownload: optPc });
+          // ถ้ามีสิทธิ์เขียนลงโฟลเดอร์ที่จำไว้โดยตรง ไม่ต้องเปิดหน้าต่างดาวน์โหลดซ้ำ
+          const { zipBlob, fileName } = await downloadBackupAsZip(pkgData, { triggerDownload: optPc && !activeDirHandle });
+          let savedToFolderName = '';
+          if (optPc && activeDirHandle) {
+            try {
+              await writeBlobToDirHandle(activeDirHandle, fileName, zipBlob);
+              savedToFolderName = activeDirHandle.name;
+            } catch (fsErr) {
+              console.warn('Direct folder save failed, falling back to browser download:', fsErr);
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(zipBlob);
+              a.download = fileName;
+              a.click();
+            }
+          }
           let driveResult = null;
           let driveError = null;
           if (optDrive && typeof Api.uploadZipToGoogleDrive === 'function') {
@@ -488,7 +653,7 @@
               pcDownloaded: optPc
             });
           }
-          return { pkgData, fileName, driveResult, driveError };
+          return { pkgData, fileName, driveResult, driveError, savedToFolderName };
         })();
 
         const result = await Utils.animateProgress(
@@ -498,12 +663,13 @@
           '✅ สำรองข้อมูลสำเร็จ'
         );
 
+        const folderNote = result.savedToFolderName ? ` (เซฟลงโฟลเดอร์ "${result.savedToFolderName}" แล้ว)` : '';
         if (result.driveResult && result.driveResult.ok) {
-          Utils.toast(`✅ สำรองและอัปโหลดขึ้น Google Drive สำเร็จ: ${result.fileName}`, 'success');
+          Utils.toast(`✅ สำรองและอัปโหลดขึ้น Google Drive สำเร็จ: ${result.fileName}${folderNote}`, 'success');
         } else if (result.driveError) {
-          Utils.toast(`⚠️ ดาวน์โหลดลง PC แล้ว แต่อัปโหลด Google Drive ไม่สำเร็จ: ${result.driveError.message}`, 'warning');
+          Utils.toast(`⚠️ บันทึกลง PC แล้ว${folderNote} แต่อัปโหลด Google Drive ไม่สำเร็จ: ${result.driveError.message}`, 'warning');
         } else {
-          Utils.toast(`สำรองและดาวน์โหลดแพ็กเกจเรียบร้อย: ${result.fileName}`, 'success');
+          Utils.toast(`สำรองและบันทึกแพ็กเกจเรียบร้อย: ${result.fileName}${folderNote}`, 'success');
         }
         closeModal();
       } catch (err) {

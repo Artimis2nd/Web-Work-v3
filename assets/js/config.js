@@ -4,7 +4,7 @@
  */
 window.WAGE_CONFIG = {
   // 0. เวอร์ชันปัจจุบันของแอป (แสดงผลที่หัวเมนูและแถบด้านล่างทุกหน้า)
-  APP_VERSION: '3.10',
+  APP_VERSION: '3.11',
 
   // 1. ค่าเริ่มต้น Supabase
   SUPABASE_URL: localStorage.getItem('WAGE_SUPABASE_URL') || 'https://mtghykjrttqruqdznyyl.supabase.co',
