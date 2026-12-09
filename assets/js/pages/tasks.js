@@ -1006,17 +1006,52 @@
         continue;
       }
 
-      const isVideo = (file.type && file.type.startsWith('video/')) || defaultKind === 'video';
-      const isPdf = (file.type && (file.type === 'application/pdf' || file.type.includes('pdf'))) || String(file.name).toLowerCase().endsWith('.pdf') || defaultKind === 'pdf';
-      let rawData = file;
+      const lowerName = String(file.name || '').toLowerCase();
+      const isVideo = (file.type && file.type.startsWith('video/')) || /\.(mp4|mov|webm|avi|m4v)$/.test(lowerName) || defaultKind === 'video';
+      const isPdf = (file.type && (file.type === 'application/pdf' || file.type.includes('pdf'))) || lowerName.endsWith('.pdf') || defaultKind === 'pdf';
+      const isHeic = !isVideo && !isPdf && ((file.type && /heic|heif/i.test(file.type)) || /\.(heic|heif)$/.test(lowerName));
+      let effectiveFile = file;
+      let effectiveName = file.name || '';
+      let effectiveType = file.type || '';
       const mediaKind = isVideo ? 'video' : (isPdf ? 'pdf' : 'image');
+
+      // แปลงไฟล์ .heic / .heif (รูปจาก iPhone/iOS) เป็น .jpg อัตโนมัติเพื่อให้เปิดดูได้ทุกเบราว์เซอร์
+      if (mediaKind === 'image' && isHeic) {
+        if (typeof window !== 'undefined' && typeof window.heic2any === 'function') {
+          try {
+            if (UTILS.toast) UTILS.toast(`กำลังแปลงรูป "${file.name}" จาก HEIC เป็น JPG...`, 'info');
+            const converted = await window.heic2any({
+              blob: file,
+              toType: 'image/jpeg',
+              quality: 0.85
+            });
+            effectiveFile = Array.isArray(converted) ? converted[0] : converted;
+            effectiveName = effectiveName.replace(/\.(heic|heif)$/i, '.jpg');
+            effectiveType = 'image/jpeg';
+          } catch (heicErr) {
+            console.warn('HEIC conversion failed:', heicErr);
+            const msg = `ไม่สามารถแปลงไฟล์ "${file.name}" (.heic) ได้ กรุณาแปลงเป็น .jpg หรือ .png ก่อนอัปโหลด`;
+            if (UTILS.toast) UTILS.toast(msg, 'error');
+            else alert(msg);
+            continue;
+          }
+        } else {
+          const msg = `เบราว์เซอร์ไม่รองรับไฟล์ "${file.name}" (.heic) กรุณาแปลงเป็น .jpg หรือ .png ก่อนอัปโหลด`;
+          if (UTILS.toast) UTILS.toast(msg, 'error');
+          else alert(msg);
+          continue;
+        }
+      }
+
+      let rawData = effectiveFile;
 
       // สำหรับรูปภาพ หากมีฟังก์ชันบีบอัดรูปให้บีบอัดเพื่อประหยัดพื้นที่ (PDF และ Video ไม่ต้องบีบอัด)
       if (mediaKind === 'image' && typeof UTILS.compressImage === 'function') {
         try {
-          rawData = await UTILS.compressImage(file);
+          rawData = await UTILS.compressImage(effectiveFile);
+          effectiveType = 'image/jpeg';
         } catch (_) {
-          rawData = file;
+          rawData = effectiveFile;
         }
       }
 
@@ -1024,12 +1059,16 @@
       if (mediaKind === 'video') fallbackName = 'video.mp4';
       else if (mediaKind === 'pdf') fallbackName = 'document.pdf';
 
+      const computedSize = typeof rawData === 'string'
+        ? Math.round((rawData.length * 3) / 4)
+        : (rawData.size || effectiveFile.size || file.size || 0);
+
       draftAttachments.push({
         id: 'med_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
-        name: file.name || fallbackName,
-        type: file.type || (mediaKind === 'video' ? 'video/mp4' : (mediaKind === 'pdf' ? 'application/pdf' : 'image/jpeg')),
+        name: effectiveName || fallbackName,
+        type: effectiveType || (mediaKind === 'video' ? 'video/mp4' : (mediaKind === 'pdf' ? 'application/pdf' : 'image/jpeg')),
         media_kind: mediaKind,
-        size: file.size || (rawData.size || 0),
+        size: computedSize,
         isNew: true,
         rawData
       });
@@ -1203,9 +1242,12 @@ if (orderDatePicker && curOrderDate) { orderDatePicker.setDate(toDisplayDate(cur
           type: att.type,
           size: att.size
         });
+        if (saved && saved.upload_failed && UTILS.toast) {
+          UTILS.toast(`⚠️ อัปโหลดไฟล์ "${att.name}" ขึ้นคลาวด์ไม่สำเร็จ (บันทึกเฉพาะในเครื่องนี้)`, 'warning');
+        }
         savedAttachmentsMeta.push(saved);
       } else {
-        savedAttachmentsMeta.push({
+        const existingMeta = {
           id: att.id,
           task_id: Number(taskId),
           name: att.name,
@@ -1213,7 +1255,9 @@ if (orderDatePicker && curOrderDate) { orderDatePicker.setDate(toDisplayDate(cur
           media_kind: att.media_kind,
           size: att.size,
           created_at: att.created_at || new Date().toISOString()
-        });
+        };
+        if (att.url) existingMeta.url = att.url;
+        savedAttachmentsMeta.push(existingMeta);
       }
     }
     return savedAttachmentsMeta;

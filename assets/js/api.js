@@ -1188,41 +1188,58 @@ const Api = (() => {
     } catch (_) {}
 
     // หากอยู่ในโหมด Cloud ให้อัปโหลดไฟล์แนบขึ้น Supabase Storage (task_media)
-    if (isCloudConfigured() && typeof dataPayload === 'string') {
+    let uploadFailed = false;
+    if (isCloudConfigured() && dataPayload) {
       try {
         const cfg = getConfig();
-        if (cfg.url && dataPayload.startsWith('data:')) {
+        if (cfg.url) {
           const ext = isPdf ? 'pdf' : (isVideo ? 'mp4' : (type.includes('png') ? 'png' : 'jpg'));
           const storageFilename = `task_media/${mediaId}.${ext}`;
-          const cleanB64 = dataPayload.split(',')[1];
-          const byteChars = atob(cleanB64);
-          const byteNumbers = new Array(byteChars.length);
-          for (let i = 0; i < byteChars.length; i++) {
-            byteNumbers[i] = byteChars.charCodeAt(i);
-          }
-          const byteArray = new Uint8Array(byteNumbers);
-          const blob = new Blob([byteArray], { type });
+          let blob = null;
+          let contentType = type || (isPdf ? 'application/pdf' : (isVideo ? 'video/mp4' : 'image/jpeg'));
 
-          await fetch(`${cfg.url}/storage/v1/object/${cfg.bucket}/${storageFilename}`, {
-            method: 'POST',
-            headers: {
-              'apikey': cfg.key,
-              'Authorization': `Bearer ${cfg.key}`,
-              'Content-Type': type,
-              'x-upsert': 'true'
-            },
-            body: blob
-          });
-          const publicUrl = `${cfg.url}/storage/v1/object/public/${cfg.bucket}/${storageFilename}`;
-          record.data = publicUrl;
-          record.url = publicUrl;
+          if (typeof dataPayload === 'string' && dataPayload.startsWith('data:')) {
+            const cleanB64 = dataPayload.split(',')[1];
+            const byteChars = atob(cleanB64);
+            const byteNumbers = new Array(byteChars.length);
+            for (let i = 0; i < byteChars.length; i++) {
+              byteNumbers[i] = byteChars.charCodeAt(i);
+            }
+            const byteArray = new Uint8Array(byteNumbers);
+            blob = new Blob([byteArray], { type: contentType });
+          } else if (typeof Blob !== 'undefined' && dataPayload instanceof Blob) {
+            blob = dataPayload;
+            if (dataPayload.type) contentType = dataPayload.type;
+          }
+
+          if (blob) {
+            const uploadRes = await fetch(`${cfg.url}/storage/v1/object/${cfg.bucket}/${storageFilename}`, {
+              method: 'POST',
+              headers: {
+                'apikey': cfg.key,
+                'Authorization': `Bearer ${cfg.key}`,
+                'Content-Type': contentType,
+                'x-upsert': 'true'
+              },
+              body: blob
+            });
+            if (uploadRes && uploadRes.ok) {
+              const publicUrl = `${cfg.url}/storage/v1/object/public/${cfg.bucket}/${storageFilename}`;
+              record.data = publicUrl;
+              record.url = publicUrl;
+            } else {
+              uploadFailed = true;
+              console.warn('Upload task media to Supabase returned non-OK:', uploadRes && uploadRes.status);
+            }
+          }
         }
       } catch (err) {
+        uploadFailed = true;
         console.warn('Upload task media to Supabase failed, fallback to local', err);
       }
     }
 
-    return {
+    const resultMeta = {
       id: record.id,
       task_id: record.task_id,
       name: record.name,
@@ -1231,6 +1248,9 @@ const Api = (() => {
       size: record.size,
       created_at: record.created_at
     };
+    if (record.url) resultMeta.url = record.url;
+    if (uploadFailed) resultMeta.upload_failed = true;
+    return resultMeta;
   }
 
   async function getTaskMedia(mediaId) {
@@ -1261,7 +1281,12 @@ const Api = (() => {
         for (const t of tasks) {
           const match = (t.attachments || []).find(a => a && a.id === mediaId);
           if (match) {
-            const dataUrl = match.data || match.url || (cfg.url ? `${cfg.url}/storage/v1/object/public/${cfg.bucket}/task_media/${mediaId}.jpg` : '');
+            const matchType = String(match.type || '');
+            const matchName = String(match.name || '').toLowerCase();
+            const isMatchPdf = match.media_kind === 'pdf' || matchType.includes('pdf') || matchName.endsWith('.pdf');
+            const isMatchVideo = match.media_kind === 'video' || matchType.startsWith('video/') || /\.(mp4|mov|webm|avi|m4v)$/.test(matchName);
+            const fallbackExt = isMatchPdf ? 'pdf' : (isMatchVideo ? 'mp4' : (matchType.includes('png') ? 'png' : 'jpg'));
+            const dataUrl = match.data || match.url || (cfg.url ? `${cfg.url}/storage/v1/object/public/${cfg.bucket}/task_media/${mediaId}.${fallbackExt}` : '');
             if (dataUrl) {
               return {
                 id: mediaId,
