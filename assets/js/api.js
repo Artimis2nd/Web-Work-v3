@@ -15,6 +15,8 @@ const Api = (() => {
   function getConfig() {
     const url = (localStorage.getItem('WAGE_SUPABASE_URL') || window.WAGE_CONFIG?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
     const key = (localStorage.getItem('WAGE_SUPABASE_KEY') || window.WAGE_CONFIG?.SUPABASE_ANON_KEY || '').trim();
+    const gdriveScriptUrl = (localStorage.getItem('WAGE_GDRIVE_SCRIPT_URL') || window.WAGE_CONFIG?.GDRIVE_SCRIPT_URL || '').trim();
+    const gdriveSecretToken = (localStorage.getItem('WAGE_GDRIVE_SECRET_TOKEN') || window.WAGE_CONFIG?.GDRIVE_SECRET_TOKEN || '1225').trim();
     return {
       url,
       key,
@@ -22,7 +24,10 @@ const Api = (() => {
       markupRate: window.WAGE_CONFIG?.MARKUP_RATE || 1.2,
       hourlyDivisor: window.WAGE_CONFIG?.HOURLY_DIVISOR || 8,
       exemptWorker: window.WAGE_CONFIG?.EXEMPT_WORKER || 'เฟิร์น',
-      isCloud: Boolean(url && key && url.startsWith('http'))
+      isCloud: Boolean(url && key && url.startsWith('http')),
+      gdriveScriptUrl,
+      gdriveSecretToken,
+      isDriveConfigured: Boolean(gdriveScriptUrl && gdriveScriptUrl.startsWith('http'))
     };
   }
 
@@ -2601,6 +2606,250 @@ const Api = (() => {
     return { cleared: true };
   }
 
+  // ============================================================
+  // ประวัติช่วงวันที่ผ่านการ Backup + อัปโหลด .zip ขึ้น Google Drive
+  // + ล้างบันทึกตามช่วงวันที่พร้อมคืนพื้นที่ Supabase Storage
+  // ============================================================
+  const BACKUP_META_KEY = 'WAGE_BACKUP_DATE_HISTORY';
+
+  function getBackupHistoryMeta() {
+    try {
+      const raw = localStorage.getItem(BACKUP_META_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function recordBackupHistoryMeta(entry = {}) {
+    const list = getBackupHistoryMeta();
+    const record = {
+      startDate: entry.startDate || null,
+      endDate: entry.endDate || null,
+      fileName: entry.fileName || '',
+      driveUrl: entry.driveUrl || '',
+      driveUploaded: Boolean(entry.driveUploaded),
+      pcDownloaded: Boolean(entry.pcDownloaded),
+      backedUpAt: new Date().toISOString()
+    };
+    list.unshift(record);
+    try {
+      localStorage.setItem(BACKUP_META_KEY, JSON.stringify(list.slice(0, 30)));
+    } catch (_) {}
+    return record;
+  }
+
+  async function uploadZipToGoogleDrive(zipBlob, fileName) {
+    const cfg = getConfig();
+    if (!cfg.isDriveConfigured) {
+      throw new Error('ยังไม่ได้ตั้งค่า Google Drive Backup URL (ตั้งค่าได้ที่ปุ่ม ⚙️ ตั้งค่าคลาวด์)');
+    }
+    if (!zipBlob) {
+      throw new Error('ไม่พบไฟล์ .zip สำหรับอัปโหลด');
+    }
+
+    const base64Data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || '');
+        const idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error('ไม่สามารถแปลงไฟล์ .zip เป็น Base64 ได้'));
+      reader.readAsDataURL(zipBlob);
+    });
+
+    const resp = await fetch(cfg.gdriveScriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        token: cfg.gdriveSecretToken || '',
+        fileName: fileName.endsWith('.zip') ? fileName : `${fileName}.zip`,
+        mimeType: 'application/zip',
+        base64Data
+      })
+    });
+
+    const text = await resp.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch (_) {
+      throw new Error(`Google Drive ตอบกลับผิดรูปแบบ (HTTP ${resp.status})`);
+    }
+    if (!json || !json.ok) {
+      throw new Error((json && json.error) || 'อัปโหลดไฟล์ขึ้น Google Drive ไม่สำเร็จ');
+    }
+    return json;
+  }
+
+  function extractSupabaseStoragePath(urlStr, bucketName) {
+    if (!urlStr || typeof urlStr !== 'string') return null;
+    const marker = `/storage/v1/object/public/${bucketName}/`;
+    const idx = urlStr.indexOf(marker);
+    if (idx < 0) return null;
+    const rawPath = urlStr.slice(idx + marker.length).split('?')[0];
+    try {
+      return decodeURIComponent(rawPath);
+    } catch (_) {
+      return rawPath;
+    }
+  }
+
+  async function clearLogsByDateRange(options = {}) {
+    const {
+      startDate = null,
+      endDate = null,
+      archiveCompletedTasks = true,
+      deleteStorageImages = false
+    } = options || {};
+
+    if (!startDate || !endDate) {
+      throw new Error('กรุณาระบุช่วงวันที่ (ตั้งแต่วันที่ – ถึงวันที่) ที่ต้องการล้าง');
+    }
+    if (startDate > endDate) {
+      throw new Error('วันที่เริ่มต้นต้องไม่มากกว่าวันที่สิ้นสุด');
+    }
+
+    if (isCloudConfigured()) {
+      const cfg = getConfig();
+      const allLogs = await sbFetch('/rest/v1/daily_logs?select=id,group_id,work_date') || [];
+      const targetLogs = allLogs.filter(r => {
+        const d = String(r.work_date || '').slice(0, 10);
+        return d >= startDate && d <= endDate;
+      });
+      const keptLogs = allLogs.filter(r => {
+        const d = String(r.work_date || '').slice(0, 10);
+        return d < startDate || d > endDate;
+      });
+
+      const keptGroupIds = new Set(keptLogs.map(r => r.group_id).filter(Boolean));
+      const targetGroupIds = Array.from(new Set(targetLogs.map(r => r.group_id).filter(Boolean)))
+        .filter(gid => !keptGroupIds.has(gid));
+
+      let deletedStorageFilesCount = 0;
+
+      // หากเลือกคืนพื้นที่ Supabase Storage: ลบเฉพาะไฟล์รูปของใบงานในช่วงวันที่ถูกล้าง (ไม่แตะรูปวันอื่นและไม่แตะ task_media/)
+      if (deleteStorageImages && targetGroupIds.length > 0) {
+        try {
+          const allImgRows = await sbFetch('/rest/v1/log_images?select=group_id,image_urls') || [];
+          const keptPaths = new Set();
+          const candidatePaths = new Set();
+
+          for (const row of allImgRows) {
+            const urls = Array.isArray(row.image_urls) ? row.image_urls : [];
+            const isKept = keptGroupIds.has(row.group_id);
+            const isTarget = targetGroupIds.includes(row.group_id);
+            for (const u of urls) {
+              const p = extractSupabaseStoragePath(u, cfg.bucket);
+              if (!p || p.startsWith('task_media/')) continue;
+              if (isKept) keptPaths.add(p);
+              else if (isTarget) candidatePaths.add(p);
+            }
+          }
+
+          const pathsToDelete = Array.from(candidatePaths).filter(p => !keptPaths.has(p));
+          if (pathsToDelete.length > 0) {
+            // ลบเป็นชุดละ 50 ไฟล์
+            for (let i = 0; i < pathsToDelete.length; i += 50) {
+              const batch = pathsToDelete.slice(i, i + 50);
+              const delRes = await fetch(`${cfg.url}/storage/v1/object/${cfg.bucket}`, {
+                method: 'DELETE',
+                headers: {
+                  'apikey': cfg.key,
+                  'Authorization': `Bearer ${cfg.key}`,
+                  'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ prefixes: batch })
+              });
+              if (delRes && delRes.ok) {
+                deletedStorageFilesCount += batch.length;
+              }
+            }
+          }
+        } catch (storageErr) {
+          console.warn('Cleanup Supabase Storage images warning:', storageErr);
+        }
+      }
+
+      // ลบเฉพาะ daily_logs ในช่วงวันที่เลือก
+      if (targetLogs.length > 0) {
+        await sbFetch(`/rest/v1/daily_logs?work_date=gte.${encodeURIComponent(startDate)}&work_date=lte.${encodeURIComponent(endDate)}`, {
+          method: 'DELETE'
+        });
+      }
+
+      // ลบเฉพาะ log_images ของใบงานที่ถูกลบออกทั้งหมดแล้ว
+      for (const gid of targetGroupIds) {
+        await sbFetch(`/rest/v1/log_images?group_id=eq.${encodeURIComponent(gid)}`, {
+          method: 'DELETE'
+        }).catch(() => {});
+      }
+
+      // ย้าย/ล้างใบสั่งงานที่เสร็จ 100% แล้วออกจากกระดานงานปัจจุบัน (คงเหลืองานที่ยังค้างอยู่)
+      let archivedTasksCount = 0;
+      if (archiveCompletedTasks) {
+        const allTasks = await getTasks().catch(() => []);
+        const completedTasks = allTasks.filter(t => t.status === 'Completed' || Number(t.progress) >= 100);
+        for (const ct of completedTasks) {
+          await deleteTask(ct.id).catch(() => {});
+          archivedTasksCount++;
+        }
+      }
+
+      return {
+        cleared: true,
+        startDate,
+        endDate,
+        deletedLogsCount: targetLogs.length,
+        deletedGroupsCount: targetGroupIds.length,
+        deletedStorageFilesCount,
+        keptLogsCount: keptLogs.length,
+        archivedTasksCount
+      };
+    }
+
+    // โหมดบันทึกในเครื่อง (Local Mode)
+    const rawLogs = readLocal(LOCAL_KEYS.LOGS, []);
+    const keptLogs = [];
+    const targetLogs = [];
+    for (const r of rawLogs) {
+      const d = String(r.Date || r.work_date || '').slice(0, 10);
+      if (d >= startDate && d <= endDate) targetLogs.push(r);
+      else keptLogs.push(r);
+    }
+    const keptGroupIds = new Set(keptLogs.map(r => r.GroupID || r.group_id).filter(Boolean));
+    const targetGroupIds = Array.from(new Set(targetLogs.map(r => r.GroupID || r.group_id).filter(Boolean)))
+      .filter(gid => !keptGroupIds.has(gid));
+
+    writeLocal(LOCAL_KEYS.LOGS, keptLogs);
+    const localImages = readLocal(LOCAL_KEYS.IMAGES, {});
+    for (const gid of targetGroupIds) {
+      delete localImages[gid];
+    }
+    writeLocal(LOCAL_KEYS.IMAGES, localImages);
+
+    let archivedTasksCount = 0;
+    if (archiveCompletedTasks) {
+      const rawTasks = readLocal(LOCAL_KEYS.TASKS, []);
+      const keptTasks = rawTasks.filter(t => t.status !== 'Completed' && Number(t.progress) < 100);
+      archivedTasksCount = rawTasks.length - keptTasks.length;
+      writeLocal(LOCAL_KEYS.TASKS, keptTasks);
+    }
+
+    return {
+      cleared: true,
+      startDate,
+      endDate,
+      deletedLogsCount: targetLogs.length,
+      deletedGroupsCount: targetGroupIds.length,
+      deletedStorageFilesCount: 0,
+      keptLogsCount: keptLogs.length,
+      archivedTasksCount
+    };
+  }
+
   async function listBackups() {
     if (isCloudConfigured()) {
       const rows = await sbFetch('/rest/v1/log_backups?select=id,name,created_at&order=created_at.desc');
@@ -3202,6 +3451,10 @@ const Api = (() => {
     backupSpreadsheet,
     closePayrollPeriod,
     clearAllLogs,
+    clearLogsByDateRange,
+    uploadZipToGoogleDrive,
+    getBackupHistoryMeta,
+    recordBackupHistoryMeta,
     listBackups,
     getBackupData,
     buildBackupPackageData,

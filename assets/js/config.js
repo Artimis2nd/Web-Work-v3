@@ -8,6 +8,10 @@ window.WAGE_CONFIG = {
   SUPABASE_ANON_KEY: localStorage.getItem('WAGE_SUPABASE_KEY') || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im10Z2h5a2pydHRxcnVxZHpueXlsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ2MTU1NzIsImV4cCI6MjExMDE5MTU3Mn0.mzra-buiPFqOyz7ez7WIeT8IqtM8g6OiKRCw0p9Br-4',
   STORAGE_BUCKET: 'wage-images',
 
+  // 1.5 ค่าเริ่มต้น Google Drive Auto-Backup (Google Apps Script Web App URL)
+  GDRIVE_SCRIPT_URL: localStorage.getItem('WAGE_GDRIVE_SCRIPT_URL') || '',
+  GDRIVE_SECRET_TOKEN: localStorage.getItem('WAGE_GDRIVE_SECRET_TOKEN') || '1225',
+
   // 2. กฎการคำนวณค่าแรง (ตรงตามระบบเดิม 100%)
   MARKUP_RATE: 1.2,      // คิดบวกเพิ่ม +20% (×1.2)
   HOURLY_DIVISOR: 8,     // 1 วันทำงานปกติ = 8 ชั่วโมง

@@ -191,14 +191,19 @@
     }
   }
 
-  async function downloadBackupAsZip(pkgData) {
+  async function downloadBackupAsZip(pkgData, options = {}) {
+    const { triggerDownload = true } = options || {};
+    const safeBase = sanitizeFilePart(pkgData.fileName || 'Backup_Package', 60);
     if (typeof JSZip === 'undefined') {
       const blob = new Blob([JSON.stringify(pkgData, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${sanitizeFilePart(pkgData.fileName || 'backup', 60)}.json`;
-      a.click();
-      return;
+      const fileName = `${safeBase}.json`;
+      if (triggerDownload) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = fileName;
+        a.click();
+      }
+      return { zipBlob: blob, fileName };
     }
 
     const zip = new JSZip();
@@ -259,10 +264,14 @@
     zip.file('README_วิธีใช้งานบน_PC.txt', readmeText);
 
     const zipBlob = await zip.generateAsync({ type: 'blob' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(zipBlob);
-    a.download = `${sanitizeFilePart(pkgData.fileName || 'Backup_Package', 60)}.zip`;
-    a.click();
+    const fileName = `${safeBase}.zip`;
+    if (triggerDownload) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(zipBlob);
+      a.download = fileName;
+      a.click();
+    }
+    return { zipBlob, fileName };
   }
 
   async function parseUploadedBackupFile(file) {
@@ -316,14 +325,15 @@
     const dates = recentGroups.map(g => String(g.date || '').slice(0, 10)).filter(Boolean).sort();
     const defaultStart = dates.length > 0 ? dates[0] : new Date().toISOString().slice(0, 10);
     const defaultEnd = dates.length > 0 ? dates[dates.length - 1] : new Date().toISOString().slice(0, 10);
+    const cfg = Api.getConfig();
 
     const backdrop = document.createElement('div');
     backdrop.id = 'backup-modal-backdrop';
     backdrop.className = 'modal-backdrop';
     backdrop.innerHTML = `
-      <div class="modal-box" style="max-width:540px">
+      <div class="modal-box" style="max-width:560px">
         <div class="modal-header">
-          <h3 class="font-display text-lg font-semibold">💾 สำรองข้อมูล & ส่งออกแพ็กเกจลง PC (.zip)</h3>
+          <h3 class="font-display text-lg font-semibold">💾 สำรองข้อมูล & ส่งออกแพ็กเกจ (.zip)</h3>
           <button id="modal-close-btn" class="btn btn-outline btn-sm">✕ ปิด</button>
         </div>
         <form id="export-backup-form" class="modal-body space-y-4">
@@ -350,12 +360,29 @@
             <input type="text" id="export-backup-name" class="field-input w-full text-sm" placeholder="เช่น งานวันที่ 21-26 ก.ย. 69">
           </div>
 
+          <div class="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-xs">
+            <div class="font-semibold text-slate-700">ปลายทางจัดเก็บไฟล์ .zip:</div>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" id="export-opt-pc" checked>
+              <span>💻 ดาวน์โหลดไฟล์ .zip ลงเครื่อง PC</span>
+            </label>
+            <label class="flex items-start gap-2 ${cfg.isDriveConfigured ? 'cursor-pointer' : 'opacity-65'}">
+              <input type="checkbox" id="export-opt-drive" class="mt-0.5" ${cfg.isDriveConfigured ? 'checked' : 'disabled'}>
+              <div>
+                <span>☁️ อัปโหลดไฟล์ .zip ขึ้น Google Drive อัตโนมัติ</span>
+                ${cfg.isDriveConfigured
+                  ? '<div class="text-[11px] text-emerald-700">🟢 เชื่อมต่อ Google Drive แล้ว</div>'
+                  : '<div class="text-[11px] text-amber-700">⚪ ยังไม่ได้ตั้งค่า — กด <button type="button" id="export-open-settings-btn" class="underline font-semibold">⚙️ ตั้งค่าคลาวด์</button> เพื่อวาง Google Drive URL</div>'}
+              </div>
+            </label>
+          </div>
+
           <div id="export-preview-box" class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1"></div>
 
           <div class="flex justify-end gap-2 pt-2 border-t border-slate-200 flex-wrap">
             <button type="button" id="export-cancel-btn" class="btn btn-outline">ยกเลิก</button>
             <button type="submit" id="export-zip-btn" class="btn btn-primary">
-              📦 บันทึก Backup & ดาวน์โหลดลง PC (.zip)
+              📦 บันทึก Backup & ส่งออก (.zip)
             </button>
           </div>
         </form>
@@ -365,6 +392,13 @@
     backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
     document.getElementById('modal-close-btn').addEventListener('click', closeModal);
     document.getElementById('export-cancel-btn').addEventListener('click', closeModal);
+    const openSettingsBtn = document.getElementById('export-open-settings-btn');
+    if (openSettingsBtn) {
+      openSettingsBtn.addEventListener('click', () => {
+        closeModal();
+        if (typeof Utils.openDbSettingsModal === 'function') Utils.openDbSettingsModal();
+      });
+    }
 
     const startInp = document.getElementById('export-start-date');
     const endInp = document.getElementById('export-end-date');
@@ -412,9 +446,15 @@
       const startDate = toIsoDate(startInp.value) || null;
       const endDate = toIsoDate(endInp.value) || null;
       const customName = (document.getElementById('export-backup-name')?.value || '').trim();
+      const optPc = Boolean(document.getElementById('export-opt-pc')?.checked);
+      const optDrive = Boolean(document.getElementById('export-opt-drive')?.checked) && cfg.isDriveConfigured;
 
       if (startDate && endDate && startDate > endDate) {
         Utils.toast('วันที่เริ่มต้นต้องไม่มากกว่าวันที่สิ้นสุด', 'error');
+        return;
+      }
+      if (!optPc && !optDrive) {
+        Utils.toast('กรุณาเลือกปลายทางอย่างน้อย 1 ช่องทาง (PC หรือ Google Drive)', 'error');
         return;
       }
 
@@ -427,18 +467,248 @@
             customName,
             saveToHistory: true
           });
-          await downloadBackupAsZip(pkgData);
-          return pkgData;
+          const { zipBlob, fileName } = await downloadBackupAsZip(pkgData, { triggerDownload: optPc });
+          let driveResult = null;
+          let driveError = null;
+          if (optDrive && typeof Api.uploadZipToGoogleDrive === 'function') {
+            try {
+              driveResult = await Api.uploadZipToGoogleDrive(zipBlob, fileName);
+            } catch (dErr) {
+              driveError = dErr;
+              console.warn('Google Drive upload failed:', dErr);
+            }
+          }
+          if (typeof Api.recordBackupHistoryMeta === 'function') {
+            Api.recordBackupHistoryMeta({
+              startDate: pkgData.startDate || startDate,
+              endDate: pkgData.endDate || endDate,
+              fileName,
+              driveUrl: driveResult?.fileUrl || '',
+              driveUploaded: Boolean(driveResult && driveResult.ok),
+              pcDownloaded: optPc
+            });
+          }
+          return { pkgData, fileName, driveResult, driveError };
         })();
 
-        const pkgData = await Utils.animateProgress(
+        const result = await Utils.animateProgress(
           submitBtn,
           action,
-          'กำลังรวบรวมข้อมูลและรูปภาพลงไฟล์ .zip...',
-          '✅ ดาวน์โหลดสำเร็จ'
+          optDrive ? 'กำลังสร้าง .zip และอัปโหลดขึ้น Google Drive...' : 'กำลังรวบรวมข้อมูลและรูปภาพลงไฟล์ .zip...',
+          '✅ สำรองข้อมูลสำเร็จ'
         );
-        Utils.toast(`สำรองและดาวน์โหลดแพ็กเกจเรียบร้อย: ${pkgData.fileName}.zip`, 'success');
+
+        if (result.driveResult && result.driveResult.ok) {
+          Utils.toast(`✅ สำรองและอัปโหลดขึ้น Google Drive สำเร็จ: ${result.fileName}`, 'success');
+        } else if (result.driveError) {
+          Utils.toast(`⚠️ ดาวน์โหลดลง PC แล้ว แต่อัปโหลด Google Drive ไม่สำเร็จ: ${result.driveError.message}`, 'warning');
+        } else {
+          Utils.toast(`สำรองและดาวน์โหลดแพ็กเกจเรียบร้อย: ${result.fileName}`, 'success');
+        }
         closeModal();
+      } catch (err) {
+        Utils.toast(err.message, 'error');
+      }
+    });
+  }
+
+  async function openSmartClearLogsModal(recentGroups = []) {
+    closeModal();
+    const dates = recentGroups.map(g => String(g.date || '').slice(0, 10)).filter(Boolean).sort();
+    const minDate = dates.length > 0 ? dates[0] : new Date().toISOString().slice(0, 10);
+    const maxDate = dates.length > 0 ? dates[dates.length - 1] : new Date().toISOString().slice(0, 10);
+
+    const backupHistory = typeof Api.getBackupHistoryMeta === 'function' ? Api.getBackupHistoryMeta() : [];
+    const latestBackup = backupHistory.find(b => b && b.startDate && b.endDate && b.startDate <= maxDate && b.endDate >= minDate) || null;
+
+    // เติมช่วงวันที่เพิ่ง Backup ล่าสุดให้อัตโนมัติ เพื่อกันลบวันใหม่ที่ลูกน้องลงเกินงวด
+    const defaultStart = latestBackup ? latestBackup.startDate : minDate;
+    const defaultEnd = latestBackup ? latestBackup.endDate : maxDate;
+
+    let allTasksNow = [];
+    try {
+      if (typeof Api.getTasks === 'function') allTasksNow = await Api.getTasks();
+    } catch (_) {}
+    const completedTasksCount = allTasksNow.filter(t => t.status === 'Completed' || Number(t.progress) >= 100).length;
+    const activeTasksCount = allTasksNow.length - completedTasksCount;
+    const isCloud = Api.isCloudConfigured();
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'backup-modal-backdrop';
+    backdrop.className = 'modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="modal-box" style="max-width:580px">
+        <div class="modal-header">
+          <h3 class="font-display text-lg font-semibold text-red-700">🗑️ ล้างบันทึกตามช่วงวันที่ & คืนพื้นที่คลาวด์</h3>
+          <button id="modal-close-btn" class="btn btn-outline btn-sm">✕ ปิด</button>
+        </div>
+        <form id="smart-clear-form" class="modal-body space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="field-label text-xs" for="clear-start-date">ล้างตั้งแต่วันที่</label>
+              <input type="text" id="clear-start-date" class="field-input w-full" placeholder="วว/ดด/ปปปป" autocomplete="off" value="${Utils.escapeHtml(toDisplayDate(defaultStart))}">
+            </div>
+            <div>
+              <label class="field-label text-xs" for="clear-end-date">ถึงวันที่</label>
+              <input type="text" id="clear-end-date" class="field-input w-full" placeholder="วว/ดด/ปปปป" autocomplete="off" value="${Utils.escapeHtml(toDisplayDate(defaultEnd))}">
+            </div>
+          </div>
+
+          <div id="clear-backup-status-box" class="p-3 rounded-lg text-xs"></div>
+
+          <div id="clear-summary-box" class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1.5"></div>
+
+          ${isCloud ? `
+            <label class="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs cursor-pointer">
+              <input type="checkbox" id="clear-delete-storage" class="mt-0.5" ${latestBackup ? 'checked' : ''}>
+              <div>
+                <div class="font-semibold text-amber-900">🧹 ลบไฟล์รูปภาพของช่วงวันที่ล้างออกจาก Supabase Storage เพื่อคืนพื้นที่</div>
+                <div class="text-[11px] text-amber-800 mt-0.5">ระบบจะลบเฉพาะรูปใบงานในช่วงวันที่ถูกล้างเท่านั้น — ไม่แตะรูปของวันใหม่ที่เก็บไว้ และไม่แตะรูปแนบใบสั่งงานที่ยังเปิดอยู่</div>
+              </div>
+            </label>
+          ` : ''}
+
+          <div>
+            <label class="field-label text-xs" for="clear-confirm-text">พิมพ์คำว่า <strong class="text-red-600">ลบ</strong> เพื่อยืนยันการล้างบันทึกในช่วงวันที่เลือก</label>
+            <input type="text" id="clear-confirm-text" class="field-input w-full text-sm" placeholder="พิมพ์คำว่า ลบ" autocomplete="off">
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2 border-t border-slate-200 flex-wrap">
+            <button type="button" id="clear-cancel-btn" class="btn btn-outline">ยกเลิก</button>
+            <button type="submit" id="clear-submit-btn" class="btn btn-danger">🗑️ ยืนยันล้างบันทึกช่วงที่เลือก</button>
+          </div>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+    document.getElementById('modal-close-btn').addEventListener('click', closeModal);
+    document.getElementById('clear-cancel-btn').addEventListener('click', closeModal);
+
+    const startInp = document.getElementById('clear-start-date');
+    const endInp = document.getElementById('clear-end-date');
+    const statusBox = document.getElementById('clear-backup-status-box');
+    const summaryBox = document.getElementById('clear-summary-box');
+
+    if (typeof Litepicker !== 'undefined' && startInp && endInp) {
+      new Litepicker({
+        element: startInp,
+        elementEnd: endInp,
+        singleMode: false,
+        format: 'DD/MM/YYYY',
+        lang: 'th-TH',
+        autoApply: true,
+        setup: (picker) => {
+          picker.on('selected', () => updateClearPreview());
+        }
+      });
+    }
+
+    function isDateCoveredByBackup(isoDate) {
+      return backupHistory.find(b => b && b.startDate && b.endDate && isoDate >= b.startDate && isoDate <= b.endDate) || null;
+    }
+
+    function updateClearPreview() {
+      const s = toIsoDate(startInp.value);
+      const e = toIsoDate(endInp.value);
+      const toDelete = recentGroups.filter(g => {
+        const d = String(g.date || '').slice(0, 10);
+        return s && e && d >= s && d <= e;
+      });
+      const toKeep = recentGroups.filter(g => {
+        const d = String(g.date || '').slice(0, 10);
+        return !s || !e || d < s || d > e;
+      });
+
+      const deleteDates = Array.from(new Set(toDelete.map(g => String(g.date || '').slice(0, 10)).filter(Boolean))).sort();
+      const unbackedDates = deleteDates.filter(d => !isDateCoveredByBackup(d));
+      const matchedBackup = deleteDates.length > 0 ? isDateCoveredByBackup(deleteDates[0]) : null;
+
+      if (deleteDates.length === 0) {
+        statusBox.className = 'p-3 rounded-lg text-xs bg-slate-100 border border-slate-300 text-slate-700';
+        statusBox.innerHTML = 'ℹ️ ไม่พบใบงานรายวันในช่วงวันที่ที่เลือก';
+      } else if (unbackedDates.length === 0) {
+        const driveLinkHtml = matchedBackup && matchedBackup.driveUrl
+          ? ` — <a href="${Utils.escapeHtml(matchedBackup.driveUrl)}" target="_blank" rel="noopener" class="underline font-semibold text-emerald-900">เปิดไฟล์บน Google Drive ↗</a>`
+          : '';
+        statusBox.className = 'p-3 rounded-lg text-xs bg-emerald-50 border border-emerald-300 text-emerald-900';
+        statusBox.innerHTML = `✅ <strong>ช่วงวันที่เลือกผ่านการ Backup แล้ว</strong> (${Utils.escapeHtml(matchedBackup?.fileName || 'สำรองแล้ว')}${driveLinkHtml})`;
+      } else {
+        const sampleUnbacked = unbackedDates.slice(0, 4).map(toDisplayDate).join(', ') + (unbackedDates.length > 4 ? ` และอีก ${unbackedDates.length - 4} วัน` : '');
+        statusBox.className = 'p-3 rounded-lg text-xs bg-red-50 border border-red-300 text-red-900';
+        statusBox.innerHTML = `⚠️ <strong>พบวันที่ยังไม่ได้ Backup ปนอยู่ ${unbackedDates.length} วัน:</strong> ${Utils.escapeHtml(sampleUnbacked)}<div class="mt-1">แนะนำให้กด <strong>💾 Backup ไฟล์</strong> ก่อนล้างเพื่อป้องกันข้อมูลสูญหาย</div>`;
+      }
+
+      const keepDates = Array.from(new Set(toKeep.map(g => String(g.date || '').slice(0, 10)).filter(Boolean))).sort();
+      const keepDatesLabel = keepDates.length > 0
+        ? `(${keepDates.slice(0, 3).map(toDisplayDate).join(', ')}${keepDates.length > 3 ? ` ...` : ''})`
+        : '(ไม่มี)';
+
+      summaryBox.innerHTML = `
+        <div class="flex justify-between gap-2 text-red-700">
+          <span>🗑️ ใบงานรายวันที่จะถูกล้างออก:</span>
+          <strong class="font-mono">${toDelete.length} ใบงาน (${deleteDates.length} วัน)</strong>
+        </div>
+        <div class="flex justify-between gap-2 text-emerald-700">
+          <span>🛡️ ใบงานรายวันที่จะยังคงอยู่บนเว็บ (ไม่หาย):</span>
+          <strong class="font-mono">${toKeep.length} ใบงาน ${Utils.escapeHtml(keepDatesLabel)}</strong>
+        </div>
+        <div class="flex justify-between gap-2 text-slate-600 pt-1 border-t border-slate-200">
+          <span>📋 ใบสั่งงานที่เสร็จ 100% (ย้ายเก็บคลัง):</span>
+          <strong class="font-mono">${completedTasksCount} งาน (คงเหลืองานค้าง ${activeTasksCount} งาน)</strong>
+        </div>
+      `;
+    }
+
+    startInp.addEventListener('change', updateClearPreview);
+    endInp.addEventListener('change', updateClearPreview);
+    updateClearPreview();
+
+    const form = document.getElementById('smart-clear-form');
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const startDate = toIsoDate(startInp.value);
+      const endDate = toIsoDate(endInp.value);
+      const typed = (document.getElementById('clear-confirm-text')?.value || '').trim();
+      const deleteStorageImages = Boolean(document.getElementById('clear-delete-storage')?.checked);
+
+      if (!startDate || !endDate) {
+        Utils.toast('กรุณาระบุช่วงวันที่ที่ต้องการล้าง', 'error');
+        return;
+      }
+      if (startDate > endDate) {
+        Utils.toast('วันที่เริ่มต้นต้องไม่มากกว่าวันที่สิ้นสุด', 'error');
+        return;
+      }
+      if (typed !== 'ลบ') {
+        Utils.toast('กรุณาพิมพ์คำว่า ลบ เพื่อยืนยัน', 'error');
+        return;
+      }
+
+      const submitBtn = document.getElementById('clear-submit-btn');
+      try {
+        const clearAction = (async () => {
+          if (typeof Api.snapshotActiveTasksBeforeClear === 'function') {
+            await Api.snapshotActiveTasksBeforeClear();
+          }
+          return await Api.clearLogsByDateRange({
+            startDate,
+            endDate,
+            archiveCompletedTasks: true,
+            deleteStorageImages
+          });
+        })();
+
+        const res = await Utils.animateProgress(
+          submitBtn,
+          clearAction,
+          deleteStorageImages ? 'กำลังล้างบันทึกช่วงที่เลือกและลบรูปคืนพื้นที่คลาวด์...' : 'กำลังล้างบันทึกช่วงที่เลือก...',
+          '✅ ล้างบันทึกสำเร็จ'
+        );
+        const storageMsg = deleteStorageImages ? `, คืนพื้นที่รูปคลาวด์ ${res.deletedStorageFilesCount} ไฟล์` : '';
+        Utils.toast(`ล้างบันทึก ${res.deletedGroupsCount} ใบงานเรียบร้อย (คงเหลือ ${res.keptLogsCount} รายการ${storageMsg})`, 'success');
+        closeModal();
+        load();
       } catch (err) {
         Utils.toast(err.message, 'error');
       }
@@ -1068,8 +1338,7 @@
             </div>` : ''}
             <button id="view-selected-btn" class="btn btn-outline btn-sm">📋 ดูรายการ / พิมพ์</button>
             <a href="daily-log.html" class="btn btn-amber btn-sm">+ บันทึกงานใหม่</a>
-            <button id="cutoff-period-btn" class="btn btn-primary btn-sm" title="ตัดจ่ายค่าแรงตามช่วงวันที่ (ประมาณ 15 วัน) เก็บ Backup งวดงาน และล้างเฉพาะวันที่จ่ายแล้ว">💰 ตัดงวดค่าแรง</button>
-            <button id="backup-btn" class="btn btn-outline btn-sm">💾 Backup ไฟล์</button>
+            <button id="backup-btn" class="btn btn-primary btn-sm">💾 Backup ไฟล์</button>
             <button id="load-backup-btn" class="btn btn-outline btn-sm">📂 โหลด Backup</button>
             <button id="clear-logs-btn" class="btn btn-danger btn-sm">🗑️ ล้างบันทึก</button>
           </div>
@@ -1177,37 +1446,9 @@
 
     const clearBtn = document.getElementById('clear-logs-btn');
     if (clearBtn) {
-      clearBtn.addEventListener('click', async () => {
+      clearBtn.addEventListener('click', () => {
         if (!Utils.verifyPin()) return;
-        const typed = prompt('การกระทำนี้จะสำรองข้อมูลอัตโนมัติ ล้างบันทึกรายวันทั้งหมด และย้ายใบสั่งงานที่เสร็จสิ้น (100%) เข้าชุดสำรอง โดยคงไว้เฉพาะใบสั่งงานที่ยังค้างอยู่เพื่องวดถัดไป\n\nพิมพ์คำว่า ลบ เพื่อยืนยันการเริ่มงวดใหม่:');
-        if (typed === null) return;
-        if (typed.trim() !== 'ลบ') {
-          Utils.toast('ข้อความยืนยันไม่ถูกต้อง — ยกเลิกการล้างบันทึก', 'error');
-          return;
-        }
-        try {
-          const clearAction = (async () => {
-            try {
-              await Api.backupSpreadsheet({ customName: `สำรองก่อนล้างงวด ${new Date().toLocaleDateString("th-TH")}` });
-            } catch (e) {
-              console.warn('Auto backup before clear error:', e);
-            }
-            if (typeof Api.snapshotActiveTasksBeforeClear === 'function') {
-              await Api.snapshotActiveTasksBeforeClear();
-            }
-            return await Api.clearAllLogs({ archiveCompletedTasks: true });
-          })();
-          await Utils.animateProgress(
-            clearBtn,
-            clearAction,
-            'กำลังสำรองข้อมูล ย้ายงานที่เสร็จสิ้น และล้างบันทึก...',
-            '✅ ล้างสำเร็จ'
-          );
-          Utils.toast('ล้างบันทึกและเริ่มงวดใหม่เรียบร้อย (คงเหลืองานที่ยังไม่เสร็จ)', 'success');
-          load();
-        } catch (err) {
-          Utils.toast(err.message, 'error');
-        }
+        openSmartClearLogsModal(sortedRecentGroups);
       });
     }
   }

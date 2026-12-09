@@ -282,6 +282,24 @@ const Utils = (() => {
             <input type="password" id="sb-key-input" class="field-input font-mono text-sm" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..." value="${escapeHtml(cfg.key)}">
           </div>
 
+          <div class="pt-3 border-t space-y-3" style="border-color:var(--line)">
+            <div class="text-sm font-semibold flex items-center justify-between">
+              <span>☁️ Google Drive Auto-Backup (Apps Script)</span>
+              <span class="text-xs font-normal ${cfg.isDriveConfigured ? 'text-emerald-700' : 'text-slate-500'}">${cfg.isDriveConfigured ? '🟢 เชื่อมต่อแล้ว' : '⚪ ยังไม่ได้ตั้งค่า'}</span>
+            </div>
+            <div class="text-xs" style="color:var(--ink-soft)">
+              วางลิงก์ Web App URL จาก Google Apps Script เพื่อให้อัปโหลดไฟล์ Backup (.zip) ขึ้น Google Drive อัตโนมัติ (ดูวิธีตั้งค่าใน <code>docs/GOOGLE_DRIVE_BACKUP_SETUP.md</code>)
+            </div>
+            <div>
+              <label class="field-label">Google Drive Backup URL (Web App URL)</label>
+              <input type="url" id="gdrive-url-input" class="field-input font-mono text-xs" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(cfg.gdriveScriptUrl || '')}">
+            </div>
+            <div>
+              <label class="field-label">รหัสลับ Google Drive (Secret Token)</label>
+              <input type="password" id="gdrive-token-input" class="field-input font-mono text-xs" placeholder="1225" value="${escapeHtml(cfg.gdriveSecretToken || '1225')}">
+            </div>
+          </div>
+
           <div class="flex items-center justify-between gap-2 pt-2 border-t" style="border-color:var(--line)">
             <button id="sb-use-local-btn" class="btn btn-outline btn-sm">💾 สลับใช้โหมดในเครื่อง (ไม่ต้องใช้คีย์)</button>
             <div class="flex gap-2">
@@ -308,13 +326,25 @@ const Utils = (() => {
     document.getElementById('sb-save-btn').addEventListener('click', () => {
       const urlVal = document.getElementById('sb-url-input').value.trim();
       const keyVal = document.getElementById('sb-key-input').value.trim();
+      const gdriveUrlVal = (document.getElementById('gdrive-url-input')?.value || '').trim();
+      const gdriveTokenVal = (document.getElementById('gdrive-token-input')?.value || '').trim();
       if (!urlVal || !keyVal) {
         toast('กรุณากรอกทั้ง Project URL และ Anon Key', 'error');
         return;
       }
       localStorage.setItem('WAGE_SUPABASE_URL', urlVal);
       localStorage.setItem('WAGE_SUPABASE_KEY', keyVal);
-      toast('บันทึกการตั้งค่า Supabase เรียบร้อย กำลังโหลดข้อมูล...', 'success');
+      if (gdriveUrlVal) {
+        localStorage.setItem('WAGE_GDRIVE_SCRIPT_URL', gdriveUrlVal);
+      } else {
+        localStorage.removeItem('WAGE_GDRIVE_SCRIPT_URL');
+      }
+      if (gdriveTokenVal) {
+        localStorage.setItem('WAGE_GDRIVE_SECRET_TOKEN', gdriveTokenVal);
+      } else {
+        localStorage.removeItem('WAGE_GDRIVE_SECRET_TOKEN');
+      }
+      toast('บันทึกการตั้งค่าคลาวด์เรียบร้อย กำลังโหลดข้อมูล...', 'success');
       close();
       window.location.reload();
     });
