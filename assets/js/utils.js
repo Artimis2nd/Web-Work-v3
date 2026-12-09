@@ -2,7 +2,10 @@
  * ฟังก์ชันช่วยเหลือที่ใช้ร่วมกันทุกหน้า: จัดรูปแบบตัวเลข/วันที่, Toast, Layout, Loading, Error, และหน้าต่างตั้งค่า Supabase
  */
 const Utils = (() => {
-  const APP_VERSION = '3.0 (Supabase Edition)';
+  const APP_VER_NUM = (typeof window !== 'undefined' && window.WAGE_CONFIG && window.WAGE_CONFIG.APP_VERSION)
+    ? String(window.WAGE_CONFIG.APP_VERSION).replace(/^v\.?/i, '')
+    : '3.9';
+  const APP_VERSION = `${APP_VER_NUM} (Supabase Edition)`;
   const THB = new Intl.NumberFormat('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const THB_INT = new Intl.NumberFormat('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
 
@@ -358,7 +361,7 @@ const Utils = (() => {
         <aside class="sidebar w-64 shrink-0 hidden md:flex flex-col p-4 gap-1">
           <div class="brand text-lg text-white px-2 pb-4 pt-2 flex items-center gap-2">
             <span style="color:var(--amber)">&#128736;</span>
-            <span>บันทึกค่าแรงรายวัน</span>
+            <span>บันทึกค่าแรง v.${APP_VER_NUM}</span>
           </div>
           ${navHtml}
           <div class="mt-auto pt-4 flex flex-col gap-2 border-t border-white/10">
@@ -372,7 +375,7 @@ const Utils = (() => {
         <div class="flex-1 min-w-0 flex flex-col">
           <header class="md:hidden sidebar flex items-center justify-between px-4 py-3">
             <div class="brand text-white text-base flex items-center gap-2">
-              <span style="color:var(--amber)">&#128736;</span> บันทึกค่าแรงรายวัน
+              <span style="color:var(--amber)">&#128736;</span> บันทึกค่าแรง v.${APP_VER_NUM}
             </div>
             <button id="mobile-nav-toggle" class="text-white text-xl px-2">&#9776;</button>
           </header>
