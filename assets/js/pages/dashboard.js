@@ -430,7 +430,7 @@
         if (e && d > e) return false;
         return true;
       });
-      const sumPay = matched.reduce((acc, g) => acc + (Number(g.totalPay) || 0), 0);
+      const sumPay = matched.reduce((acc, g) => acc + (Number(g.totalPay) || ((Number(g.totalNormal) || 0) + (Number(g.totalFixed) || 0))), 0);
       previewBox.innerHTML = `
         <div class="flex justify-between"><span>จำนวนใบงานรายวันในช่วงที่เลือก:</span><strong class="font-mono text-blue-700">${matched.length} ใบงาน</strong></div>
         <div class="flex justify-between"><span>ยอดค่าแรงรวมในช่วงที่เลือก:</span><strong class="font-mono text-emerald-700">฿${Utils.money(sumPay)}</strong></div>
@@ -818,7 +818,7 @@
         return true;
       });
       const remaining = recentGroups.length - matched.length;
-      const sumPay = matched.reduce((acc, g) => acc + (Number(g.totalPay) || 0), 0);
+      const sumPay = matched.reduce((acc, g) => acc + (Number(g.totalPay) || ((Number(g.totalNormal) || 0) + (Number(g.totalFixed) || 0))), 0);
 
       previewBox.innerHTML = `
         <div class="flex justify-between"><span>จำนวนใบงานรายวันที่จะตัดจ่ายงวดนี้:</span><strong class="font-mono text-blue-700">${matched.length} ใบงาน</strong></div>
